@@ -37,6 +37,8 @@ impl Error for ExecError {}
 
 fn execute_interactive_command(command: Command) -> Result<(), ExecError> {
     fn run_the_command(mut command: Command) -> std::io::Result<()> {
+        print_header(&command);
+
         let status = unsafe {
             // We need to ignore SIGTTOU to be able to call tcsetpgrp from a
             // member of a background process group or we'll get a nasty crash
@@ -69,10 +71,7 @@ fn execute_interactive_command(command: Command) -> Result<(), ExecError> {
             child.wait()
         };
 
-        match status?.code() {
-            Some(code) => println!("\nExited with status code {code} (press Enter to return to editor)"),
-            None => println!("\nProcess terminated by signal (press Enter to return to editor)")
-        }
+        print_status(status?);
 
         let mut buf = String::new();
         std::io::stdin().read_line(&mut buf)?;
@@ -119,4 +118,52 @@ pub fn execute_interactive_command_from_template(template: &str, path: &Path) ->
     };
     let command = parse_command(filled_template)?;
     execute_interactive_command(command)
+}
+
+
+macro_rules! println_styled {
+    ($content:expr $(, fg: $fg:expr)? $(, bg: $bg:expr)? $(,)?) => {{
+        use crossterm::style::{SetForegroundColor, SetBackgroundColor, ResetColor, Print};
+        use crossterm::terminal::{Clear, ClearType};
+
+        macro_rules! __styled_or_default {
+            (, $default:expr) => { $default };
+            ($value:expr, $default:expr) => { $value };
+        }
+
+        let fg = __styled_or_default!($($fg)?, crossterm::style::Color::White);
+        let bg = __styled_or_default!($($bg)?, crossterm::style::Color::from((0x12, 0x27, 0x38)));
+
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            SetForegroundColor(fg),
+            SetBackgroundColor(bg),
+            Clear(ClearType::CurrentLine),
+            Print(format!($content)),
+            ResetColor,
+            Print("\n"),
+        );
+    }};
+}
+
+fn print_header(command: &Command) {
+    let program = crate::quote_path(&command.get_program().to_string_lossy());
+    let args = command.get_args().fold(String::new(), |mut acc, s| {
+        acc.push(' ');
+        acc.push_str(&crate::quote_path(&s.to_string_lossy()));
+        acc
+    });
+
+    println_styled!(" EXEC", fg: crossterm::style::Color::from((0x1e, 0x40, 0x5b)));
+    println_styled!("   {program}{args}");
+    println_styled!("");
+}
+
+fn print_status(status: std::process::ExitStatus) {
+    println_styled!("");
+    match status.code() {
+        Some(code) => println_styled!("   Exited with status code {code} (press Enter to return to editor)"),
+        None => println_styled!("   Process terminated by signal (press Enter to return to editor)")
+    };
+    println_styled!("");
 }
