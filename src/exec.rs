@@ -10,6 +10,7 @@ use crossterm::event::{
     EnableMouseCapture,
 };
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::event::EnableBracketedPaste;
 
 #[derive(Debug)]
 pub enum ExecError {
@@ -89,7 +90,7 @@ fn execute_interactive_command(command: Command) -> Result<(), ExecError> {
         _ => ExecError::Unknown(err)
     });
 
-    crossterm::execute!(std::io::stdout(), EnterAlternateScreen, HideCursor, EnableMouseCapture)
+    crossterm::execute!(std::io::stdout(), EnterAlternateScreen, HideCursor, EnableMouseCapture, EnableBracketedPaste)
         .and_then(|_| crossterm::terminal::enable_raw_mode())
         .expect("this already succeeded when starting the editor so it should not fail now");
 
