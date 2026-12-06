@@ -323,9 +323,9 @@ impl Cursor {
     }
 
     pub fn word_boundary_left(&self, content: &RopeBuffer) -> ByteOffset {
-        let mut p = self.offset;
+        let mut p = self.left(content, 1);
         while let Some(prev) = content.previous_boundary_from(p) {
-            if content.is_word_boundary(prev) {
+            if content.is_jump_boundary(prev) {
                 return prev
             }
             p = prev;
@@ -334,9 +334,9 @@ impl Cursor {
     }
 
     pub fn word_boundary_right(&self, content: &RopeBuffer) -> ByteOffset {
-        let mut p = self.offset;
+        let mut p = self.right(content, 1);
         while let Some(next) = content.next_boundary_from(p) {
-            if content.is_word_boundary(next) {
+            if content.is_jump_boundary(next) {
                 return next
             }
             p = next;
@@ -740,5 +740,22 @@ mod tests {
         let cursor_with_rev_selection = Cursor::new_with_selection(ByteOffset(1), Some(ByteOffset(0)));
         assert!(!m.spawn_new_primary(cursor_with_rev_selection));
         assert_eq!(m.cursor_count(), 1);
+    }
+
+    #[test]
+    fn jump_boundaries() {
+        let r = RopeBuffer::from_str("numpy.float_power(1,2)");
+        let mut m = Cursor::new_with_offset(ByteOffset(0));
+        // make sure jumping to word boundary stops at punctuation,
+        // but if there is a word boundary after just one step
+        // it should go straight to the next word boundary instead
+        m.move_to(&r, MoveTarget::NextWordBoundaryRight);
+        assert_eq!(m.offset, ByteOffset(5));
+        m.move_to(&r, MoveTarget::NextWordBoundaryRight);
+        assert_eq!(m.offset, ByteOffset(17));
+        m.move_to(&r, MoveTarget::NextWordBoundaryLeft);
+        assert_eq!(m.offset, ByteOffset(6));
+        m.move_to(&r, MoveTarget::NextWordBoundaryLeft);
+        assert_eq!(m.offset, ByteOffset(0));
     }
 }

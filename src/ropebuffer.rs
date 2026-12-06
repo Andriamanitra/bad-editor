@@ -75,6 +75,19 @@ impl RopeBuffer {
         self.rope.is_boundary(offset)
     }
 
+    pub fn is_jump_boundary(&self, offset: ByteOffset) -> bool {
+        let char_offset = self.byte_to_char(offset);
+        let Some(prev) = self.rope.chars_at(char_offset).prev() else { return true };
+        let Some(next) = self.rope.chars_at(char_offset).next() else { return true };
+
+        let is_punct = |c: char| c.is_ascii_punctuation() && c != '_';
+        if is_punct(prev) != is_punct(next) {
+            return true
+        }
+
+        self.is_word_boundary(offset)
+    }
+
     pub fn is_word_boundary(&self, offset: ByteOffset) -> bool {
         // The unicode segmentation crates don't currently (as of August 2025) provide
         // an API for word boundaries that would be usable with Rope so we will use a
