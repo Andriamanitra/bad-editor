@@ -195,6 +195,7 @@ impl RopeBuffer {
     pub fn do_edits(&mut self, cursors: &mut MultiCursor, edits: EditBatch) {
         let cursors_before_edits = cursors.clone();
         let inverted = self.inverse_of(&edits);
+        self.redo.clear();
         self.undo.push((inverted, cursors_before_edits));
         for cursor in cursors.iter_mut() {
             let original_offset = cursor.offset;
