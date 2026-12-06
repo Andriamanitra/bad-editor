@@ -391,10 +391,12 @@ impl Pane {
 
         match event {
             PaneAction::MoveTo(target) => {
+                self.content.push_undo_checkpoint();
                 self.cursors.move_to(&self.content, target);
                 self.adjust_viewport();
             }
             PaneAction::SpawnMultiCursorTo(target) => {
+                self.content.push_undo_checkpoint();
                 for cursor in self.cursors.iter_mut() {
                     cursor.deselect();
                 }
@@ -410,10 +412,12 @@ impl Pane {
                 }
             }
             PaneAction::SelectTo(target) => {
+                self.content.push_undo_checkpoint();
                 self.cursors.select_to(&self.content, target);
                 self.adjust_viewport();
             }
             PaneAction::SelectAll => {
+                self.content.push_undo_checkpoint();
                 self.cursors.esc();
                 let cursor = self.cursors.primary_mut();
                 cursor.offset = ByteOffset(0);
@@ -494,23 +498,27 @@ impl Pane {
                 self.adjust_viewport();
             }
             PaneAction::Find(needle) => {
+                self.content.push_undo_checkpoint();
                 self.content.search_with_cursors(&mut self.cursors, &needle);
                 self.last_search = Some(needle);
                 self.adjust_viewport();
             }
             PaneAction::RepeatFind => {
+                self.content.push_undo_checkpoint();
                 if let Some(last_search) = self.last_search.as_ref() {
                     self.content.search_with_cursors(&mut self.cursors, last_search);
                     self.adjust_viewport();
                 }
             }
             PaneAction::RepeatFindBackward => {
+                self.content.push_undo_checkpoint();
                 if let Some(last_search) = self.last_search.as_ref() {
                     self.content.search_with_cursors_backward(&mut self.cursors, last_search);
                     self.adjust_viewport();
                 }
             }
             PaneAction::QuickAddNext => {
+                self.content.push_undo_checkpoint();
                 if let Some(selection) = self.cursors.primary().selection() {
                     let selection_str = self.content.slice(&selection).to_string();
                     if let Some(offset) = self.content.find_next_cycle(selection.end, &selection_str) {
@@ -529,10 +537,12 @@ impl Pane {
                 }
             }
             PaneAction::ScrollDown(n) => {
+                self.content.push_undo_checkpoint();
                 let new_pos = self.viewport_position_row + n;
                 self.viewport_position_row = new_pos.min(self.content.len_lines().saturating_sub(1));
             }
             PaneAction::ScrollUp(n) => {
+                self.content.push_undo_checkpoint();
                 self.viewport_position_row = self.viewport_position_row.saturating_sub(n);
             }
             PaneAction::Tab => {

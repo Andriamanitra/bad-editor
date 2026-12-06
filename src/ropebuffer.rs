@@ -1,5 +1,6 @@
 use std::fmt::Display;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use ropey::{Rope, RopeSlice};
 use unicode_segmentation::UnicodeSegmentation;
@@ -8,11 +9,63 @@ use crate::cursor::Cursor;
 use crate::editing::{Edit, EditBatch};
 use crate::{ByteOffset, MultiCursor, RopeExt};
 
+const UNDO_CHECKPOINT_GAP: Duration = Duration::from_millis(800);
+
+#[derive(Debug)]
+enum UndoItem {
+    Edit(EditBatch, MultiCursor),
+    Checkpoint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+    Insert,
+    InsertWhitespace,
+    Delete,
+    Big, // edits that should have their own undo group
+}
+
+impl EditKind {
+    fn of(edits: &EditBatch) -> EditKind {
+        let mut ins = false;
+        let mut del = false;
+        let mut space = true;
+        for edit in edits.iter() {
+            match edit {
+                Edit::Insert(_, r) => {
+                    if r.len_bytes() > 4 {
+                        return EditKind::Big
+                    }
+                    if r.chars().any(|c| !c.is_ascii_whitespace()) {
+                        space = false;
+                    }
+                    ins = true;
+                }
+                Edit::Delete(..) => del = true,
+            }
+        }
+        match (ins, del) {
+            (true, false) if space => EditKind::InsertWhitespace,
+            (true, false) => EditKind::Insert,
+            (false, true) => EditKind::Delete,
+            _ => EditKind::Big,
+        }
+    }
+}
+
+fn push_checkpoint(undo_stack: &mut Vec<UndoItem>) {
+    if matches!(undo_stack.last(), Some(UndoItem::Edit(..))) {
+        undo_stack.push(UndoItem::Checkpoint);
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct RopeBuffer {
     rope: Rope,
-    undo: Vec<(EditBatch, MultiCursor)>,
-    redo: Vec<(EditBatch, MultiCursor)>,
+    undo: Vec<UndoItem>,
+    redo: Vec<UndoItem>,
+    last_edit: Option<Instant>,
+    last_edit_kind: Option<EditKind>,
 }
 
 impl RopeBuffer {
@@ -193,10 +246,34 @@ impl RopeBuffer {
     }
 
     pub fn do_edits(&mut self, cursors: &mut MultiCursor, edits: EditBatch) {
+        if edits.is_empty() {
+            return
+        }
+        let now = Instant::now();
+        let edit_kind = EditKind::of(&edits);
+        let boundary_before = match (self.last_edit_kind, edit_kind) {
+            // big edits (replace, paste) always have their own group
+            (Some(EditKind::Big), _) => true,
+            (_, EditKind::Big) => true,
+            // between insertion and delete
+            (Some(EditKind::Delete), EditKind::Insert | EditKind::InsertWhitespace) => true,
+            (Some(EditKind::Insert | EditKind::InsertWhitespace), EditKind::Delete) => true,
+            // single whitespace starts a new group
+            (Some(EditKind::Insert), EditKind::InsertWhitespace) => true,
+            // first edit after undo/redo
+            (None, _) => true,
+            _ => self.last_edit.is_some_and(|t| now.duration_since(t) >= UNDO_CHECKPOINT_GAP)
+        };
+        if boundary_before {
+            push_checkpoint(&mut self.undo);
+        }
+        self.last_edit = Some(now);
+        self.last_edit_kind = Some(edit_kind);
+
         let cursors_before_edits = cursors.clone();
         let inverted = self.inverse_of(&edits);
         self.redo.clear();
-        self.undo.push((inverted, cursors_before_edits));
+        self.undo.push(UndoItem::Edit(inverted, cursors_before_edits));
         for cursor in cursors.iter_mut() {
             let original_offset = cursor.offset;
             let original_sel = cursor.selection_from;
@@ -230,30 +307,52 @@ impl RopeBuffer {
         self.edit_rope(&edits);
     }
 
+    pub fn push_undo_checkpoint(&mut self) {
+        push_checkpoint(&mut self.undo);
+    }
+
     /// Restores the last state from the undo stack (if any).
     /// Returns the updated positions of cursors.
     #[must_use]
-    pub fn undo(&mut self, cursors: MultiCursor) -> MultiCursor {
-        if let Some((edits, old_cursors)) = self.undo.pop() {
-            self.redo.push((self.inverse_of(&edits), cursors));
-            self.edit_rope(&edits);
-            old_cursors
-        } else {
-            cursors
+    pub fn undo(&mut self, mut cursors: MultiCursor) -> MultiCursor {
+        while matches!(self.undo.last(), Some(UndoItem::Checkpoint)) {
+            self.undo.pop();
         }
+        if self.undo.is_empty() {
+            return cursors
+        }
+        push_checkpoint(&mut self.redo);
+
+        while let Some(UndoItem::Edit(edits, old_cursors)) = self.undo.pop() {
+            self.redo.push(UndoItem::Edit(self.inverse_of(&edits), cursors));
+            self.edit_rope(&edits);
+            cursors = old_cursors;
+        }
+        self.last_edit = None;
+        self.last_edit_kind = None;
+        cursors
     }
 
     /// Restores the next state from the redo stack (if any).
     /// Returns the updated positions of cursors.
     #[must_use]
-    pub fn redo(&mut self, cursors: MultiCursor) -> MultiCursor {
-        if let Some((edits, old_cursors)) = self.redo.pop() {
-            self.undo.push((self.inverse_of(&edits), cursors));
-            self.edit_rope(&edits);
-            old_cursors
-        } else {
-            cursors
+    pub fn redo(&mut self, mut cursors: MultiCursor) -> MultiCursor {
+        while matches!(self.redo.last(), Some(UndoItem::Checkpoint)) {
+            self.redo.pop();
         }
+        if self.redo.is_empty() {
+            return cursors
+        }
+        push_checkpoint(&mut self.undo);
+
+        while let Some(UndoItem::Edit(edits, old_cursors)) = self.redo.pop() {
+            self.undo.push(UndoItem::Edit(self.inverse_of(&edits), cursors));
+            self.edit_rope(&edits);
+            cursors = old_cursors;
+        }
+        self.last_edit = None;
+        self.last_edit_kind = None;
+        cursors
     }
 
     pub fn search_with_cursors_backward(&self, cursors: &mut MultiCursor, s: &str) {
